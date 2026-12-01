@@ -5,6 +5,11 @@ from app.services.base import BaseModuleService
 from app.services.patrol_route import PatrolRouteService
 from app.services.water_sample import WaterSampleService
 from app.services.bankline import BanklineService
+from app.services.bankline_supplement import (
+    BanklineObservationService,
+    BanklineResurveyService,
+    BanklineSupplementService,
+)
 from app.services.species import SpeciesService
 from app.services.weather import WeatherService
 from app.services.photo import PhotoService
@@ -25,6 +30,9 @@ SERVICES: dict[str, BaseModuleService] = {
     "patrol_route": PatrolRouteService(),
     "water_sample": WaterSampleService(),
     "bankline": BanklineService(),
+    "bankline_supplement": BanklineSupplementService(),
+    "bankline_observation": BanklineObservationService(),
+    "bankline_resurvey": BanklineResurveyService(),
     "species": SpeciesService(),
     "weather": WeatherService(),
     "photo": PhotoService(),

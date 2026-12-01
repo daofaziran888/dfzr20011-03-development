@@ -60,6 +60,32 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, *modules):
+        """一次事务里修改多个模块，避免跨模块规则出现半写状态。
+
+        产出 {module: records}；调用方直接改 records，提交时统一落库。
+        事务期间 store.rows() 对其他模块的读取会走同一连接，但看不到
+        尚未写入的 records，因此跨模块逻辑请直接使用本上下文产出的字典。
+        """
+        modules = tuple(dict.fromkeys(modules))
+        if not modules:
+            yield {}
+            return
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records = {module: self.read(db, module) for module in modules}
+            token = self.active.set((db, modules[0], records[modules[0]]))
+            try:
+                yield records
+                for module in modules:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[module], ensure_ascii=False), module),
+                    )
+            finally:
+                self.active.reset(token)
+
     def _active_db(self):
         """获取当前事务的 db 连接，若无事务则自动创建。"""
         active = self.active.get()

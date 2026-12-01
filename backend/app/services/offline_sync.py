@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.bankline_supplement import BanklineSupplementService
 from app.store import store
 
 
@@ -23,7 +24,8 @@ class OfflineSyncService(BaseModuleService):
     def receive_offline_batch(self, batch_data: list[dict[str, Any]]) -> dict[str, Any]:
         """接收离线批量数据：按模块分类暂存，逐条写入目标模块。"""
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        results = {"received": len(batch_data), "synced": 0, "failed": 0, "errors": []}
+        results = {"received": len(batch_data), "synced": 0, "failed": 0, "errors": [],
+                   "synced_ids": [], "failed_ids": []}
 
         # 按模块分组，跳过无效项
         by_module: dict[str, list[dict[str, Any]]] = {}
@@ -39,9 +41,14 @@ class OfflineSyncService(BaseModuleService):
                 continue
             by_module.setdefault(module_name, []).append(item)
 
-        # 逐模块写入（每个模块一个独立事务）
+        # 逐模块写入（每个模块一个独立事务）。
+        # bankline_resurvey 不走通用写入：它必须经过补测卡的达标/去重/采用规则，
+        # 因此先跳过，下面单独办理，客户端登记编号原样保留。
         cross_links = []  # [(module_name, entry_id, route_id)]
+        supplement = BanklineSupplementService()
         for module_name, items in by_module.items():
+            if module_name == "bankline_resurvey":
+                continue
             try:
                 with store.edit(module_name):
                     rows = store.rows(module_name)
@@ -55,18 +62,57 @@ class OfflineSyncService(BaseModuleService):
                                 entry[field] = f"离线同步-{new_id}"
                         rows.append(entry)
                         results["synced"] += 1
+                        if item.get("_offline_id"):
+                            results["synced_ids"].append(item["_offline_id"])
                         route_id = item.get("_route_id")
                         if route_id:
                             cross_links.append((module_name, new_id, route_id))
             except Exception as e:
                 results["failed"] += len(items)
+                results["failed_ids"].extend(
+                    item["_offline_id"] for item in items if item.get("_offline_id")
+                )
                 results["errors"].append(f"写入 {module_name} 失败：{str(e)}")
+
+        # 断网期间办理的岸线复测回执：走与现场相同的达标/去重/采用规则，
+        # 逐条落库，便于逐项报告办理结果。
+        for item in by_module.get("bankline_resurvey", []):
+            card = None
+            for row in store.rows("bankline_supplement"):
+                if str(row.get("补测卡号", "")) == str(item.get("补测卡号", "")):
+                    card = row
+                    break
+            if card is None:
+                results["failed"] += 1
+                if item.get("_offline_id"):
+                    results["failed_ids"].append(item["_offline_id"])
+                results["errors"].append(f"离线复测找不到补测卡 {item.get('补测卡号', '')}")
+                continue
+            values = {k: v for k, v in item.items() if not k.startswith("_")}
+            entry, message = supplement.record_resurvey(
+                int(card["id"]), values,
+                observation_id=item.get("观测点id"),
+                route_id=item.get("_route_id"),
+                offline=True,
+            )
+            if entry is None or entry.get("status") == "待补充":
+                results["failed"] += 1
+                if item.get("_offline_id"):
+                    results["failed_ids"].append(item["_offline_id"])
+                results["errors"].append(f"离线复测未达标：{message}")
+            else:
+                results["synced"] += 1
+                if item.get("_offline_id"):
+                    results["synced_ids"].append(item["_offline_id"])
+                cross_links.append(("bankline_resurvey", entry["id"], item.get("_route_id")))
 
         # 跨模块关联（在事务外进行）
         for module_name, entry_id, route_id in cross_links:
             try:
                 if module_name == "water_sample":
                     store.link_sample_to_route(entry_id, route_id)
+                elif module_name == "bankline_resurvey" and route_id:
+                    store.link_ref("bankline_resurvey", entry_id, "patrol_route", route_id, "resurvey_on")
                 elif module_name == "species":
                     store.link_species_to_route(entry_id, route_id)
             except Exception as e:

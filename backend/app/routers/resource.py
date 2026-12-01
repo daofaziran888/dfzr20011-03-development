@@ -20,6 +20,7 @@ from app.services.photo import PhotoService
 from app.services.species import SpeciesService
 from app.services.marker import MarkerService
 from app.services.report import ReportService
+from app.services.bankline_supplement import BanklineSupplementService
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -186,6 +187,80 @@ def link_species_to_route(species_id: int, route_id: int = Query(...)) -> Action
         return ActionResult(ok=False, message="物种记录或路线不存在")
     store.link_species_to_route(species_id, route_id)
     return ActionResult(ok=True, message="物种记录已关联到巡护路线")
+
+
+# ═══════════════════════════════════════════════════════
+# 岸线补测 API
+# ═══════════════════════════════════════════════════════
+
+@router.get("/cross/bankline-supplement/{card_id}/detail")
+def bankline_supplement_detail(card_id: int) -> dict[str, Any]:
+    """补测卡详情：原位置快照、位置图、替代点核实与复测回执采用情况。"""
+    result = BanklineSupplementService().card_detail(card_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"补测卡 {card_id} 不存在")
+    return result
+
+
+@router.get("/cross/bankline-supplement/{card_id}/position")
+def bankline_supplement_position(card_id: int) -> dict[str, Any]:
+    """只返回真实定位精度，不做“已走到/未走到”推断。"""
+    result = BanklineSupplementService().position_reading(card_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"补测卡 {card_id} 不存在")
+    return result
+
+
+@router.post("/cross/bankline-supplement/{card_id}/alternatives")
+def bankline_supplement_approve_alternatives(card_id: int, payload: dict[str, Any]) -> ActionResult:
+    """批准一上游、一下游的两个替代观测点。"""
+    entry, message = BanklineSupplementService().approve_alternatives(
+        card_id, payload.get("alternatives")
+    )
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+@router.post("/cross/bankline-supplement/observations/{observation_id}/verify")
+def bankline_observation_verify(observation_id: int, payload: dict[str, Any]) -> ActionResult:
+    """巡护员逐点实地核实替代观测点。"""
+    entry, message = BanklineSupplementService().verify_observation(
+        observation_id, str(payload.get("verifier") or ""), str(payload.get("note") or "")
+    )
+    return ActionResult(ok=entry is not None and entry.get("status") == "已核实", message=message, entry=entry)
+
+
+@router.post("/cross/bankline-supplement/{card_id}/late-photo")
+def bankline_supplement_late_photo(card_id: int, photo_id: int = Query(...)) -> ActionResult:
+    """迟到旧照片只归到原位置，不绑定到同名替代点。"""
+    entry, message = BanklineSupplementService().attach_late_photo(card_id, photo_id)
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+@router.post("/cross/bankline-supplement/{card_id}/resurvey")
+def bankline_supplement_resurvey(card_id: int, payload: dict[str, Any]) -> ActionResult:
+    """登记一份岸线复测单回执，并重算本段实际采用回执。"""
+    entry, message = BanklineSupplementService().record_resurvey(
+        card_id,
+        payload.get("values") or {},
+        observation_id=payload.get("observation_id"),
+        route_id=payload.get("route_id"),
+    )
+    return ActionResult(ok=entry is not None and entry.get("status") != "待补充", message=message, entry=entry)
+
+
+@router.get("/cross/bankline-supplement/{card_id}/handover")
+def bankline_supplement_handover(card_id: int) -> dict[str, Any]:
+    """巡护交接：凭已核实替代点推进同一段工作。"""
+    result = BanklineSupplementService().handover(card_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"补测卡 {card_id} 不存在")
+    return result
+
+
+@router.get("/cross/bankline-supplement/reach/{reach}/progress")
+def bankline_supplement_reach_progress(reach: str) -> dict[str, Any]:
+    """河段完成量：同一补测卡的两个替代点只计一段。"""
+    return BanklineSupplementService().reach_progress(reach)
 
 
 # ═══════════════════════════════════════════════════════

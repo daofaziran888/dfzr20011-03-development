@@ -1,6 +1,13 @@
-import { request } from './client'
+import { fetchJson, request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  EntryRow,
+  OverviewResult,
+  PageResult,
+  PositionReading,
+  SupplementDetail,
+} from '@/data/types'
 
 export { moduleMeta }
 
@@ -67,4 +74,57 @@ export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')
   return await response.json()
+}
+
+export async function loadSupplementDetail(cardId: number): Promise<SupplementDetail> {
+  return fetchJson<SupplementDetail>(`/api/cross/bankline-supplement/${cardId}/detail`)
+}
+
+export async function loadSupplementPosition(cardId: number): Promise<PositionReading> {
+  return fetchJson<PositionReading>(`/api/cross/bankline-supplement/${cardId}/position`)
+}
+
+export async function loadSupplementHandover(cardId: number): Promise<{
+  补测卡号: string; 所属河段: string; 可推进: boolean; 推进说明: string
+  已核实替代点: EntryRow[]; 待核实替代点: EntryRow[]
+}> {
+  return fetchJson(`/api/cross/bankline-supplement/${cardId}/handover`)
+}
+
+export async function createSupplementCard(values: Record<string, string>): Promise<ActionResult & { entry?: EntryRow }> {
+  return postJson('/api/bankline_supplement', { values })
+}
+
+export async function approveAlternatives(
+  cardId: number,
+  alternatives: { 观测方向: string; 距旧点距离: string; 观测点位: string; 经纬度?: string; 批准人?: string }[],
+): Promise<ActionResult> {
+  return postJson(`/api/cross/bankline-supplement/${cardId}/alternatives`, { alternatives })
+}
+
+export async function verifyObservation(observationId: number, verifier: string): Promise<ActionResult> {
+  return postJson(`/api/cross/bankline-supplement/observations/${observationId}/verify`, { verifier })
+}
+
+export async function attachLatePhoto(cardId: number, photoId: number): Promise<ActionResult> {
+  return postJson(`/api/cross/bankline-supplement/${cardId}/late-photo?photo_id=${photoId}`, {})
+}
+
+export async function recordResurvey(
+  cardId: number,
+  values: Record<string, string>,
+  observationId: number,
+  routeId?: number,
+): Promise<ActionResult> {
+  return postJson(`/api/cross/bankline-supplement/${cardId}/resurvey`, {
+    observation_id: observationId,
+    route_id: routeId,
+    values,
+  })
+}
+
+async function postJson<Result>(path: string, body: unknown): Promise<Result> {
+  const response = await request(path, { method: 'POST', body: JSON.stringify(body) })
+  if (!response.ok) throw new Error(`接口返回 ${response.status}，操作未生效`)
+  return (await response.json()) as Result
 }

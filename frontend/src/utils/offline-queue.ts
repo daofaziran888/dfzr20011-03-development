@@ -101,10 +101,12 @@ export async function syncOfflineQueue(): Promise<{
     return { synced: 0, failed: 0, errors: [] }
   }
 
-  // 构造批量数据
+  // 构造批量数据；岸线复测回执带上本地暂存 id，
+  // 便于一次上传两条（上游、下游）时逐条报告失败原因。
   const batch = queue.map((entry) => ({
     _module: entry.module,
     _route_id: entry.routeId,
+    _offline_id: entry.id,
     ...entry.values,
   }))
 
@@ -115,10 +117,12 @@ export async function syncOfflineQueue(): Promise<{
     })
     const result = await response.json()
 
-    if (result.synced > 0) {
-      const syncedIds = queue.slice(0, Math.min(result.synced, queue.length)).map((e) => e.id)
-      removeFromQueue(syncedIds)
-    }
+    // 优先按服务端逐条回传的 id 移除，避免“上游成功、下游未达标”时误删本地暂存。
+    const syncedIds: string[] =
+      Array.isArray(result.synced_ids) && result.synced_ids.length
+        ? result.synced_ids
+        : queue.slice(0, Math.min(result.synced || 0, queue.length)).map((e) => e.id)
+    if (syncedIds.length) removeFromQueue(syncedIds)
 
     saveSyncStatus({
       lastSyncTime: new Date().toISOString(),
